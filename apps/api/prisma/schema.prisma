@@ -1,0 +1,361 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── ENUMS ───────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPER_ADMIN
+  AUDITOR
+  RESTAURANT_MANAGER
+  CLIENT_VIEWER
+}
+
+enum AuditStatus {
+  DRAFT
+  SCHEDULED
+  IN_PROGRESS
+  SUBMITTED
+  REVIEWED
+  CLOSED
+}
+
+enum AuditType {
+  HYGIENE
+  STOCK
+  BILLING
+  FULL
+}
+
+enum AuditFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+  AD_HOC
+}
+
+enum ChecklistItemStatus {
+  PENDING
+  PASS
+  FAIL
+  NA
+}
+
+enum ObservationSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum CorrectiveActionStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  OVERDUE
+}
+
+enum InvoiceStatus {
+  PENDING
+  CAPTURED
+  MATCHED
+  FLAGGED
+}
+
+// ─── TIER 1: TENANT HIERARCHY ────────────────────────────────────────────────
+
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  logoUrl   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  brands            Brand[]
+  users             User[]
+  outlets           Outlet[]
+  audits            Audit[]
+  checklistItems    ChecklistItem[]
+  observations      Observation[]
+  correctiveActions CorrectiveAction[]
+  invoices          Invoice[]
+  auditTemplates    AuditTemplate[]
+
+  @@map("tenants")
+}
+
+model Brand {
+  id        String   @id @default(cuid())
+  tenantId  String
+  name      String
+  logoUrl   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outlets Outlet[]
+
+  @@index([tenantId])
+  @@map("brands")
+}
+
+model Outlet {
+  id        String   @id @default(cuid())
+  tenantId  String
+  brandId   String
+  name      String
+  address   String?
+  city      String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant          Tenant                 @relation(fields: [tenantId], references: [id])
+  brand           Brand                  @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  userAssignments UserOutletAssignment[]
+  audits          Audit[]
+  invoices        Invoice[]
+
+  @@index([tenantId])
+  @@index([brandId])
+  @@map("outlets")
+}
+
+// ─── TIER 2: USERS & RBAC ────────────────────────────────────────────────────
+
+model User {
+  id        String   @id @db.Uuid          // Supabase Auth UUID
+  tenantId  String
+  email     String   @unique
+  name      String
+  role      UserRole
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant            Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outletAssignments UserOutletAssignment[]
+  auditsCreated     Audit[]                @relation("AuditCreatedBy")
+  auditsAssigned    Audit[]                @relation("AuditAssignedTo")
+  correctiveActions CorrectiveAction[]
+
+  @@index([tenantId])
+  @@index([role])
+  @@map("users")
+}
+
+model UserOutletAssignment {
+  userId     String   @db.Uuid             // ← fixed: must match User.id type
+  outletId   String
+  assignedAt DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  outlet Outlet @relation(fields: [outletId], references: [id], onDelete: Cascade)
+
+  @@id([userId, outletId])
+  @@map("user_outlet_assignments")
+}
+
+// ─── TIER 3: AUDIT LIFECYCLE ─────────────────────────────────────────────────
+
+model Audit {
+  id           String   @id @default(cuid())
+  tenantId     String
+  outletId     String
+  createdById  String   @db.Uuid           // ← fixed: must match User.id type
+  assignedToId String?  @db.Uuid           // ← fixed: must match User.id type
+
+  title         String
+  type          AuditType
+  frequency     AuditFrequency
+  status        AuditStatus    @default(DRAFT)
+
+  scheduledDate DateTime?
+  startedAt     DateTime?
+  submittedAt   DateTime?
+  reviewedAt    DateTime?
+  closedAt      DateTime?
+
+  notesInternal String?
+  reportUrl     String?
+  reminderCount Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant         Tenant          @relation(fields: [tenantId], references: [id])
+  outlet         Outlet          @relation(fields: [outletId], references: [id])
+  createdBy      User            @relation("AuditCreatedBy", fields: [createdById], references: [id])
+  assignedTo     User?           @relation("AuditAssignedTo", fields: [assignedToId], references: [id])
+  checklistItems ChecklistItem[]
+  observations   Observation[]
+  invoices       Invoice[]
+
+  @@index([tenantId])
+  @@index([outletId])
+  @@index([status])
+  @@index([scheduledDate])
+  @@index([tenantId, status])
+  @@index([tenantId, scheduledDate])
+  @@map("audits")
+}
+
+model ChecklistItem {
+  id       String @id @default(cuid())
+  tenantId String
+  auditId  String
+
+  category String
+  question String
+  status   ChecklistItemStatus @default(PENDING)
+  notes    String?
+  photoUrl String?
+  order    Int                 @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  audit  Audit  @relation(fields: [auditId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([auditId])
+  @@map("checklist_items")
+}
+
+model Observation {
+  id       String @id @default(cuid())
+  tenantId String
+  auditId  String
+
+  title       String
+  description String
+  severity    ObservationSeverity
+  photoUrls   String[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant            Tenant             @relation(fields: [tenantId], references: [id])
+  audit             Audit              @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  correctiveActions CorrectiveAction[]
+
+  @@index([tenantId])
+  @@index([auditId])
+  @@map("observations")
+}
+
+model CorrectiveAction {
+  id            String   @id @default(cuid())
+  tenantId      String
+  observationId String
+  assignedToId  String?  @db.Uuid           // ← fixed: must match User.id type
+
+  description  String
+  dueDate      DateTime?
+  status       CorrectiveActionStatus @default(OPEN)
+  resolvedAt   DateTime?
+  resolvedNote String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id])
+  observation Observation @relation(fields: [observationId], references: [id], onDelete: Cascade)
+  assignedTo  User?       @relation(fields: [assignedToId], references: [id])
+
+  @@index([tenantId])
+  @@index([observationId])
+  @@index([status])
+  @@index([tenantId, status])
+  @@map("corrective_actions")
+}
+
+// ─── TIER 4: FINANCIAL DATA ───────────────────────────────────────────────────
+
+model Invoice {
+  id       String  @id @default(cuid())
+  tenantId String
+  outletId String
+  auditId  String?
+
+  vendorName    String?
+  invoiceNumber String?
+  invoiceDate   DateTime?
+  totalAmount   Decimal?      @db.Decimal(12, 2)
+  rawImageUrl   String?
+  ocrRawText    String?
+  status        InvoiceStatus @default(PENDING)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant    Tenant            @relation(fields: [tenantId], references: [id])
+  outlet    Outlet            @relation(fields: [outletId], references: [id])
+  audit     Audit?            @relation(fields: [auditId], references: [id])
+  lineItems InvoiceLineItem[]
+
+  @@index([tenantId])
+  @@index([outletId])
+  @@index([auditId])
+  @@index([status])
+  @@index([tenantId, status])
+  @@map("invoices")
+}
+
+model InvoiceLineItem {
+  id        String @id @default(cuid())
+  invoiceId String
+
+  itemName   String
+  quantity   Decimal? @db.Decimal(10, 3)
+  unit       String?
+  unitPrice  Decimal? @db.Decimal(10, 2)
+  totalPrice Decimal? @db.Decimal(12, 2)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@map("invoice_line_items")
+}
+
+// ─── TIER 5: TEMPLATES ───────────────────────────────────────────────────────
+
+model AuditTemplate {
+  id        String    @id @default(cuid())
+  tenantId  String
+  name      String
+  type      AuditType
+  isDefault Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  tenant    Tenant             @relation(fields: [tenantId], references: [id])
+  questions TemplateQuestion[]
+
+  @@index([tenantId])
+  @@map("audit_templates")
+}
+
+model TemplateQuestion {
+  id         String @id @default(cuid())
+  templateId String
+
+  category   String
+  question   String
+  order      Int
+  isRequired Boolean @default(true)
+
+  template AuditTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@index([templateId])
+  @@map("template_questions")
+}
