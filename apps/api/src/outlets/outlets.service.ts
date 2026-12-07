@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { getAssignedOutletIds } from '../common/outlet-access.js';
 
 @Injectable()
 export class OutletsService {
@@ -20,15 +21,23 @@ export class OutletsService {
     });
   }
 
-  findAll(acting: any) {
+  async findAll(acting: any) {
+    const assignedOutletIds = await getAssignedOutletIds(this.prisma, acting);
     return this.prisma.outlet.findMany({
-      where: { tenantId: acting.tenantId },
+      where: {
+        tenantId: acting.tenantId,
+        ...(assignedOutletIds === null ? {} : { id: { in: assignedOutletIds } }),
+      },
       include: { brand: true, _count: { select: { audits: true, userAssignments: true } } },
       orderBy: { name: 'asc' },
     });
   }
 
   async findOne(acting: any, id: string) {
+    const assignedOutletIds = await getAssignedOutletIds(this.prisma, acting);
+    if (assignedOutletIds !== null && !assignedOutletIds.includes(id)) {
+      throw new NotFoundException('Outlet not found');
+    }
     const outlet = await this.prisma.outlet.findFirst({
       where: { id, tenantId: acting.tenantId },
       include: { brand: true, audits: { orderBy: { createdAt: 'desc' }, take: 20 }, userAssignments: { include: { user: true } } },

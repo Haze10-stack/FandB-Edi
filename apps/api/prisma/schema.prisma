@@ -141,11 +141,12 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  tenant            Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  outletAssignments UserOutletAssignment[]
-  auditsCreated     Audit[]                @relation("AuditCreatedBy")
-  auditsAssigned    Audit[]                @relation("AuditAssignedTo")
-  correctiveActions CorrectiveAction[]
+  tenant              Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outletAssignments   UserOutletAssignment[]
+  auditsCreated       Audit[]                @relation("AuditCreatedBy")
+  auditsAssigned      Audit[]                @relation("AuditAssignedTo")
+  observationsCreated Observation[]          @relation("ObservationCreatedBy")
+  correctiveActions   CorrectiveAction[]
 
   @@index([tenantId])
   @@index([role])
@@ -232,9 +233,10 @@ model ChecklistItem {
 }
 
 model Observation {
-  id       String @id @default(cuid())
-  tenantId String
-  auditId  String
+  id          String  @id @default(cuid())
+  tenantId    String
+  auditId     String
+  createdById String? @db.Uuid
 
   title       String
   description String
@@ -246,10 +248,12 @@ model Observation {
 
   tenant            Tenant             @relation(fields: [tenantId], references: [id])
   audit             Audit              @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  createdBy         User?              @relation("ObservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   correctiveActions CorrectiveAction[]
 
   @@index([tenantId])
   @@index([auditId])
+  @@index([createdById])
   @@map("observations")
 }
 

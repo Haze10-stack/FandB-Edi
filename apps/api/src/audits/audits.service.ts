@@ -1,8 +1,9 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
-import { canTransition } from '../common/audit/audit-states.js';
+import { canTransition, isValidTransition } from '../common/audit/audit-states.js';
 import { createClient } from '@supabase/supabase-js';
 import { checklistPhotoPath } from '../common/storage/storage.js';
+import { getAssignedOutletIds } from '../common/outlet-access.js';
 
 const CHECKLIST = [
   ['Food Safety', 'Food is stored at the correct temperature'],
@@ -20,6 +21,10 @@ export class AuditsService {
   constructor(private prisma: PrismaService) {}
 
   async create(acting: any, dto: any) {
+    const assignedOutletIds = await getAssignedOutletIds(this.prisma, acting);
+    if (assignedOutletIds !== null && !assignedOutletIds.includes(dto.outletId)) {
+      throw new BadRequestException('Outlet not found');
+    }
     const outlet = await this.prisma.outlet.findFirst({ where: { id: dto.outletId, tenantId: acting.tenantId } });
     if (!outlet) throw new BadRequestException('Outlet not found');
     if (dto.assignedToId) {
@@ -58,36 +63,48 @@ export class AuditsService {
     return this.findOne(acting, audit.id);
   }
 
-  findAll(acting: any) {
-    const where: any = { tenantId: acting.tenantId };
-    if (acting.role === 'AUDITOR') where.OR = [{ assignedToId: acting.id }, { createdById: acting.id }];
-    if (acting.role === 'RESTAURANT_MANAGER' || acting.role === 'CLIENT_VIEWER') {
-      where.outlet = { userAssignments: { some: { userId: acting.id } } };
-    }
+  async findAll(acting: any) {
+    const assignedOutletIds = await getAssignedOutletIds(this.prisma, acting);
+    const where: any = {
+      tenantId: acting.tenantId,
+      ...(assignedOutletIds === null ? {} : { outletId: { in: assignedOutletIds } }),
+    };
     return this.prisma.audit.findMany({
       where,
-      include: { outlet: true, assignedTo: true, checklistItems: true, observations: { include: { correctiveActions: true } } },
+      include: {
+        outlet: true,
+        assignedTo: true,
+        checklistItems: true,
+        observations: {
+          where: acting.role === 'AUDITOR' ? { createdById: acting.id } : {},
+          include: { correctiveActions: true },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
   }
 
   async findOne(acting: any, id: string) {
+    const assignedOutletIds = await getAssignedOutletIds(this.prisma, acting);
     const audit = await this.prisma.audit.findFirst({
-      where: { id, tenantId: acting.tenantId },
+      where: {
+        id,
+        tenantId: acting.tenantId,
+        ...(assignedOutletIds === null ? {} : { outletId: { in: assignedOutletIds } }),
+      },
       include: {
         outlet: true,
         createdBy: true,
         assignedTo: true,
         checklistItems: { orderBy: { order: 'asc' } },
-        observations: { include: { correctiveActions: { include: { assignedTo: true } } }, orderBy: { createdAt: 'desc' } },
+        observations: {
+          where: acting.role === 'AUDITOR' ? { createdById: acting.id } : {},
+          include: { correctiveActions: { include: { assignedTo: true } } },
+          orderBy: { createdAt: 'desc' },
+        },
       },
     });
     if (!audit) throw new NotFoundException('Audit not found');
-    if (acting.role === 'AUDITOR' && audit.assignedToId !== acting.id && audit.createdById !== acting.id) throw new ForbiddenException('Audit is outside your assignments');
-    if (acting.role === 'RESTAURANT_MANAGER' || acting.role === 'CLIENT_VIEWER') {
-      const assignment = await this.prisma.userOutletAssignment.findUnique({ where: { userId_outletId: { userId: acting.id, outletId: audit.outletId } } });
-      if (!assignment) throw new ForbiddenException('Audit is outside your outlet assignments');
-    }
     const total = audit.checklistItems.length;
     const passed = audit.checklistItems.filter((x) => x.status === 'PASS').length;
     const failed = audit.checklistItems.filter((x) => x.status === 'FAIL').length;
@@ -107,7 +124,12 @@ export class AuditsService {
 
   async transition(acting: any, id: string, status: string) {
     const audit = await this.findOne(acting, id);
-    if (!canTransition(audit.status as any, status as any, acting.role)) throw new BadRequestException(`Transition ${audit.status} -> ${status} is not allowed`);
+    if (!isValidTransition(audit.status as any, status as any)) {
+      throw new BadRequestException(`Transition ${audit.status} -> ${status} is not allowed`);
+    }
+    if (!canTransition(audit.status as any, status as any, acting.role)) {
+      throw new ForbiddenException(`Role ${acting.role} cannot perform transition ${audit.status} -> ${status}`);
+    }
     const data: any = { status };
     if (status === 'IN_PROGRESS' && audit.status === 'SCHEDULED') data.startedAt = new Date();
     if (status === 'SUBMITTED') data.submittedAt = new Date();

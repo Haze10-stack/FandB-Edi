@@ -6,14 +6,43 @@ import { useCallback, useEffect, useState } from "react";
 import { api, getApiErrorStatus, getErrorMessage } from "../lib/api";
 import { cacheSessionProfile, clearSessionCache, getCachedProfile, type SessionProfile } from "../lib/session-cache";
 
-const links: Array<[string, string]> = [
-  ["/dashboard", "Dashboard"],
-  ["/outlets", "Outlets"],
-  ["/audits", "Audits"],
-  ["/observations", "Observations"],
-  ["/actions", "Corrective actions"],
-  ["/users", "Users"],
-];
+const linksByRole: Record<string, Array<[string, string]>> = {
+  SUPER_ADMIN: [
+    ["/dashboard", "Dashboard"],
+    ["/outlets", "Outlets"],
+    ["/users", "Users"],
+    ["/audits", "Audits"],
+    ["/observations", "Observations"],
+    ["/actions", "Corrective actions"],
+  ],
+  AUDITOR: [
+    ["/dashboard", "Dashboard"],
+    ["/audits", "My Audits"],
+    ["/observations", "Observations"],
+    ["/actions", "Corrective actions"],
+  ],
+  RESTAURANT_MANAGER: [
+    ["/dashboard", "Dashboard"],
+    ["/outlets", "My Outlet"],
+    ["/audits", "Audits"],
+    ["/actions", "Corrective actions"],
+  ],
+  CLIENT_VIEWER: [
+    ["/dashboard", "Dashboard"],
+    ["/audits", "Audits"],
+  ],
+};
+
+function canAccessPath(pathname: string, role: string): boolean {
+  const section = pathname.split("/")[1] ?? "";
+  const allowedSections: Record<string, string[]> = {
+    SUPER_ADMIN: ["dashboard", "outlets", "users", "audits", "observations", "actions"],
+    AUDITOR: ["dashboard", "audits", "observations", "actions"],
+    RESTAURANT_MANAGER: ["dashboard", "outlets", "audits", "actions"],
+    CLIENT_VIEWER: ["dashboard", "audits"],
+  };
+  return allowedSections[role]?.includes(section) ?? false;
+}
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -24,6 +53,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   });
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const pageAllowed = user?.role ? canAccessPath(pathname, user.role) : false;
 
   const verifySession = useCallback(async () => {
     setCheckingSession(true);
@@ -57,6 +87,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     void verifySession();
   }, [router, verifySession]);
 
+  useEffect(() => {
+    if (!checkingSession && user && !pageAllowed) {
+      router.replace("/dashboard");
+    }
+  }, [checkingSession, pageAllowed, router, user]);
+
   async function logout() {
     clearSessionCache();
     localStorage.removeItem("fb_access_token");
@@ -68,7 +104,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <aside className="sidebar">
         <div className="brand">F&amp;B <span>Cost Controller</span></div>
         <nav>
-          {links.map(([href, label]) => (
+          {(user?.role ? linksByRole[user.role] ?? [] : []).map(([href, label]) => (
             <Link key={href} href={href} className={pathname.startsWith(href) ? "active" : ""}>
               {label}
             </Link>
@@ -93,7 +129,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </section>
           )}
-          {children}
+          {checkingSession ? (
+            <div className="empty" role="status">Verifying your access...</div>
+          ) : pageAllowed ? children : null}
         </div>
       </main>
     </div>

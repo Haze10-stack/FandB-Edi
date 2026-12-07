@@ -23,7 +23,7 @@ export const PERMISSIONS = {
   'outlet:update': ['SUPER_ADMIN', 'AUDITOR'],
   'outlet:delete': ['SUPER_ADMIN'],
 
-  'user:create': ['SUPER_ADMIN', 'AUDITOR'],
+  'user:create': ['SUPER_ADMIN'],
   'user:read':   ['SUPER_ADMIN', 'AUDITOR'],
   'user:update': ['SUPER_ADMIN'],
   'user:delete': ['SUPER_ADMIN'],

@@ -14,5 +14,6 @@ describe('audit state machine', () => {
   it('enforces transition role permissions', () => {
     expect(canTransition('SCHEDULED', 'IN_PROGRESS', 'AUDITOR')).toBe(true);
     expect(canTransition('REVIEWED', 'CLOSED', 'AUDITOR')).toBe(false);
+    expect(canTransition('REVIEWED', 'CLOSED', 'SUPER_ADMIN')).toBe(true);
   });
 });

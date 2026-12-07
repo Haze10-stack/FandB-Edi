@@ -1,29 +1,37 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { getAssignedOutletIds } from '../common/outlet-access.js';
 
 @Injectable()
 export class DashboardService {
   constructor(private prisma: PrismaService) {}
 
   async get(acting: any) {
-    const auditWhere: any = { tenantId: acting.tenantId };
-    if (acting.role === 'AUDITOR') auditWhere.OR = [{ assignedToId: acting.id }, { createdById: acting.id }];
-    if (['RESTAURANT_MANAGER', 'CLIENT_VIEWER'].includes(acting.role)) {
-      auditWhere.outlet = { userAssignments: { some: { userId: acting.id } } };
-    }
-    const outletWhere: any = { tenantId: acting.tenantId };
-    if (['RESTAURANT_MANAGER', 'CLIENT_VIEWER', 'AUDITOR'].includes(acting.role)) {
-      outletWhere.userAssignments = { some: { userId: acting.id } };
-    }
+    const assignedOutletIds = await getAssignedOutletIds(this.prisma, acting);
+    const auditWhere: any = {
+      tenantId: acting.tenantId,
+      ...(assignedOutletIds === null ? {} : { outletId: { in: assignedOutletIds } }),
+    };
+    const outletWhere: any = {
+      tenantId: acting.tenantId,
+      ...(assignedOutletIds === null ? {} : { id: { in: assignedOutletIds } }),
+    };
+    const observationWhere: any = acting.role === 'SUPER_ADMIN'
+      ? {}
+      : { tenantId: acting.tenantId, audit: auditWhere };
+    if (acting.role === 'AUDITOR') observationWhere.createdById = acting.id;
 
     const [outlets, audits, failedItems, criticalObservations, openActions, recent, outletStats] = await Promise.all([
       this.prisma.outlet.count({ where: outletWhere }),
       this.prisma.audit.findMany({ where: auditWhere, include: { checklistItems: true, outlet: true } }),
       this.prisma.checklistItem.count({ where: { tenantId: acting.tenantId, status: 'FAIL', audit: auditWhere } }),
-      this.prisma.observation.count({ where: { tenantId: acting.tenantId, severity: 'CRITICAL', audit: auditWhere } }),
+      this.prisma.observation.count({ where: { ...observationWhere, severity: 'CRITICAL' } }),
       this.prisma.correctiveAction.count({ where: { tenantId: acting.tenantId, status: { in: ['OPEN', 'IN_PROGRESS', 'OVERDUE'] }, observation: { audit: auditWhere } } }),
       this.prisma.audit.findMany({ where: auditWhere, include: { outlet: true }, orderBy: { createdAt: 'desc' }, take: 8 }),
-      this.prisma.outlet.findMany({ where: outletWhere, include: { audits: { include: { checklistItems: true } } } }),
+      this.prisma.outlet.findMany({
+        where: outletWhere,
+        include: { audits: { where: auditWhere, include: { checklistItems: true } } },
+      }),
     ]);
 
     const scores = audits.flatMap((audit) => {
@@ -37,7 +45,7 @@ export class DashboardService {
     }, {});
     const severityBreakdown = await this.prisma.observation.groupBy({
       by: ['severity'],
-      where: { tenantId: acting.tenantId, audit: auditWhere },
+      where: observationWhere,
       _count: { _all: true },
     });
 

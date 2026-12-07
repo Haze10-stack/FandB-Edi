@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { vi } from 'vitest';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuditsService } from './audits.service.js';
@@ -13,6 +14,9 @@ describe('AuditsService.create', () => {
   };
 
   const prisma = {
+    userOutletAssignment: {
+      findMany: vi.fn().mockResolvedValue([{ outletId: 'outlet-1' }]),
+    },
     outlet: {
       findFirst: vi.fn().mockResolvedValue({ id: 'outlet-1' }),
     },
@@ -24,6 +28,7 @@ describe('AuditsService.create', () => {
         status: 'DRAFT',
         checklistItems: [],
       }),
+      update: vi.fn(),
     },
     $transaction: vi.fn(
       async (callback: (tx: typeof transaction) => Promise<unknown>) =>
@@ -58,5 +63,24 @@ describe('AuditsService.create', () => {
 
     await expect(service.create(acting, dto)).rejects.toBe(error);
     expect(prisma.audit.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('returns forbidden when an auditor attempts to close a reviewed audit', async () => {
+    prisma.audit.findFirst.mockResolvedValue({
+      id: 'audit-1',
+      outletId: 'outlet-1',
+      status: 'REVIEWED',
+      assignedToId: 'auditor-1',
+      createdById: 'admin-1',
+      checklistItems: [],
+      observations: [],
+    });
+
+    await expect(service.transition(
+      { id: 'auditor-1', tenantId: 'tenant-1', role: 'AUDITOR' },
+      'audit-1',
+      'CLOSED',
+    )).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.audit.update).not.toHaveBeenCalled();
   });
 });
